@@ -8,6 +8,8 @@
 # before photos, with Claude Sonnet to keep the cost down. The runs queue one
 # behind the other (concurrency below), so they never overlap.
 name: Media library
+# Each run is named after its lane, so a chain only waits for its own lane.
+run-name: Media library (${{ inputs.mode || 'videos' }})
 
 # 14 Dec 2026 (Mayur): a spend budget of Rs 7,000 more (about Rs 500 a day
 # over two weeks; fine to spend sooner for better content), then tagging stops
@@ -24,9 +26,9 @@ on:
   workflow_dispatch:
     inputs:
       max:
-        description: "How many files to look at (1 to 60)"
+        description: "How many files each part looks at (videos up to 60; photos up to 500). Empty: 60 videos or 300 photos"
         required: false
-        default: "60"
+        default: ""
       mode:
         description: "videos (download stills), photos (Drive's previews, no downloads) or compare (Haiku on photos already tagged; saves nothing)"
         required: false
@@ -38,8 +40,11 @@ permissions:
 
 # A Haiku comparison (mode=compare) saves nothing, so it gets its own queue:
 # in the shared one, the chained photo runs pushed it out (14 Dec 2026).
+# 17 Dec 2026 (Mayur, "yes" to faster tagging): photos and videos are two lanes
+# with their own queues, so they run side by side; the video lane only takes
+# videos and the photo lane only photos, so no file is sent twice.
 concurrency:
-  group: media-library-${{ github.event.inputs.mode == 'compare' && 'compare' || 'main' }}
+  group: media-library-${{ github.event.inputs.mode || 'videos' }}
   cancel-in-progress: false
 
 # Logs show counts only (no file names, titles, people), so the repo can be
@@ -91,9 +96,11 @@ jobs:
       - name: Look at the library
         id: look
         working-directory: checker
-        run: node library.mjs --max="${MAX:-60}" --shard="${{ matrix.shard }}/3"
+        run: node library.mjs --max="${MAX:-$DEFAULT_MAX}" --shard="${{ matrix.shard }}/3"
         env:
           MAX: ${{ inputs.max }}
+          DEFAULT_MAX: ${{ inputs.mode == 'photos' && '300' || '60' }}
+          LIBRARY_LANE: ${{ (inputs.mode == 'photos' || inputs.mode == 'compare') && 'photos' || 'videos' }}
           LIBRARY_VIDEOS_FIRST: "1"
           # Files new uploads (Bipasha/Saal/Mayur content, the Inbox, loose files)
           # into the right folders after tagging (Mayur, 14 Dec 2026).
@@ -129,7 +136,7 @@ jobs:
       # two-minute pieces, then Reel Studio picks their best moments for reels.
       # Up to 2 videos a night. See checker/long.mjs.
       - name: Find moments in long videos
-        if: always() && matrix.shard == 0
+        if: always() && matrix.shard == 0 && inputs.mode != 'photos'
         working-directory: checker
         run: node long.mjs
         env:
@@ -151,11 +158,13 @@ jobs:
     steps:
       - name: Start the next run
         run: |
-          out=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" -q '[.artifacts[] | select(.expired | not) | select(.name | startswith("library-batch-"))] | length')
+          # Batches still out in this lane (the video lane's are named library-batch-v-).
+          if [ "${MODE:-videos}" = "photos" ]; then pre="library-batch-s"; else pre="library-batch-v-"; fi
+          out=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" -q "[.artifacts[] | select(.expired | not) | select(.name | startswith(\"$pre\"))] | length")
           # Only one chain: if a newer run is already waiting or going, let it
           # carry on (14 Dec 2026: two chains ran side by side and could send
           # the same files twice).
-          busy=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/media-library.yml/runs?per_page=20" -q "[.workflow_runs[] | select(.id > $GITHUB_RUN_ID) | select(.status==\"queued\" or .status==\"in_progress\" or .status==\"pending\" or .status==\"waiting\")] | length")
+          busy=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/media-library.yml/runs?per_page=30" -q "[.workflow_runs[] | select(.id > $GITHUB_RUN_ID) | select(.display_title == \"Media library (${MODE:-videos})\") | select(.status==\"queued\" or .status==\"in_progress\" or .status==\"pending\" or .status==\"waiting\")] | length")
           if [ "${busy:-0}" -gt 0 ]; then
             echo "Another run is already going; not starting one more."
           elif [ "$MORE" = "true" ] || [ "${out:-0}" -gt 0 ]; then

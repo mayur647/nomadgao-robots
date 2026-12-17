@@ -20,7 +20,10 @@ const run = promisify(execFile);
 export const BATCH_FILE_USD = 0.007;
 
 /** Artifact name prefix for one part (shard) of the run. */
-export const artifactPrefix = (part) => `library-batch-s${part}-`;
+// The video lane's batches carry a "v-" (17 Dec 2026: photos and videos run as
+// two chains side by side, each collecting only its own batches).
+const lane = () => (process.env.LIBRARY_LANE === "videos" ? "v-" : "");
+export const artifactPrefix = (part) => `library-batch-${lane()}s${part}-`;
 
 /** A Drive file id as a batch custom_id (letters, digits, - and _, at most 64). */
 export function customIdOf(driveId) {
