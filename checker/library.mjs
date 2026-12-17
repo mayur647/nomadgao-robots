@@ -69,7 +69,7 @@ export function budgetLeft(env, spent) {
 }
 
 export function workList(files, states, max, videosFirst = false) {
-  const rank = { new: 0, link: 1, check: 2 };
+  const rank = { new: 0, link: 1, check: 2, firstlook: 3 };
   const kind = (f) => (videosFirst && !String(f.mimeType ?? "").startsWith("video/") ? 1 : 0);
   return files
     .filter((f) => states[f.id] && states[f.id] !== "done" && !isScreenshot(f.name) && folderRank(f.path) !== null)
@@ -132,6 +132,9 @@ async function main() {
   // Photos from Drive's previews (LIBRARY_PHOTOS_PREVIEW=1): only photos, no
   // downloads, for when Drive refuses downloads (14 Dec 2026).
   const photosPreview = process.env.LIBRARY_PHOTOS_PREVIEW === "1";
+  // LIBRARY_FIRST_LOOK=1 (video lane, Mayur 17 Dec 2026): when Drive's daily
+  // download limit is hit, new videos are tagged from their preview picture.
+  const firstLooks = process.env.LIBRARY_FIRST_LOOK === "1";
   if (photosPreview) log("Photos only, from Drive's previews (no downloads).");
   const videosFirst = !photosPreview && process.env.LIBRARY_VIDEOS_FIRST === "1";
   if (videosFirst) log(`Videos first: ${files.filter((f) => f.mimeType.startsWith("video/") && states[f.id] && states[f.id] !== "done").length} videos still to look at.`);
@@ -159,6 +162,9 @@ async function main() {
       seen.tags = [...new Set([...seen.tags, "gps"])];
     }
     // Who uploaded it ("Bipasha content" → from-bipasha), kept after it moves.
+    // Seen only from Drive's preview picture: tagged "first-look", looked at
+    // properly once Drive allows downloads again (17 Dec 2026).
+    if (file.firstLook) seen.tags = [...new Set([...seen.tags, "first-look"])];
     const uploader = uploaderOf(file.path);
     if (uploader) seen.tags = [...new Set([...seen.tags, `from-${uploader}`])];
     // File it away (LIBRARY_FILE_AWAY=1): new uploads only, a move, never a delete.
@@ -258,7 +264,7 @@ async function main() {
             continue;
           }
           try {
-            await save({ id: driveIdOf(line.custom_id), name: f.name, path: f.path, parentId: f.parentId ?? null, mimeType: f.mimeType, date: f.date }, seen, f.thumb, f.gps);
+            await save({ id: driveIdOf(line.custom_id), name: f.name, path: f.path, parentId: f.parentId ?? null, mimeType: f.mimeType, date: f.date, firstLook: !!f.firstLook }, seen, f.thumb, f.gps);
             got++;
           } catch (error) {
             log(`${f.name}: ${error.message}`);
@@ -296,27 +302,41 @@ async function main() {
       break;
     }
     try {
-      const { stills, thumb, refused } = photosPreview ? await previewOf(token, file) : await stillsOf(token, file);
-      if (stills.length === 0) {
-        const why = photosPreview ? refused : await driveRefusal(token, file);
-        log(`${file.name}: could not take a still${why ? ` (Google Drive: ${why})` : ""}; skipped.`);
+      // Drive's download limit hit (video lane): a video already given a first
+      // look waits for downloads; a new one gets a first look from its preview.
+      if (driveBlocked && states[file.id] === "firstlook") continue;
+      const fromPreview = photosPreview || driveBlocked;
+      let { stills, thumb, refused } = fromPreview ? await previewOf(token, file) : await stillsOf(token, file);
+      if (stills.length === 0 && !fromPreview) {
+        const why = await driveRefusal(token, file);
         refusedInARow = why ? refusedInARow + 1 : 0;
-        // Drive is refusing downloads (a daily limit): stop rather than burn
-        // GitHub minutes; the next timed run tries again.
-        if (refusedInARow >= 5) {
+        if (/quota|limit/i.test(String(why)) && firstLooks && states[file.id] !== "firstlook") {
+          // Drive's daily download limit: from here on this run uses previews.
+          driveBlocked = true;
+          log(`Google Drive's download limit is hit (${why}). New videos get a first look from Drive's preview picture until it resets.`);
+          ({ stills, thumb, refused } = await previewOf(token, file));
+        } else if (refusedInARow >= 5) {
           log(`Google Drive refused 5 files in a row (${why}). This run stops; the next timed run tries again.`);
           driveBlocked = true;
           break;
+        } else {
+          log(`${file.name}: could not take a still${why ? ` (Google Drive: ${why})` : ""}; skipped.`);
+          continue;
         }
+      }
+      if (stills.length === 0) {
+        log(`${file.name}: no preview (${refused ?? "none"}); skipped.`);
         continue;
       }
+      const firstLook = driveBlocked && !photosPreview;
+      if (firstLook) file.firstLook = true;
       refusedInARow = 0;
       const gps = await gpsOf(token, file).catch(() => null);
       if (batchMode) {
         const customId = customIdOf(file.id);
         if (!customId) continue;
         requests.push(batchRequest(claude.model, { customId, system, prompt: libraryPrompt(file), schema, stills }));
-        sidecar.files[customId] = { name: file.name, path: file.path, parentId: file.parentId ?? null, mimeType: file.mimeType, date: filmedOn(file), thumb: thumb ? thumb.toString("base64") : null, gps };
+        sidecar.files[customId] = { name: file.name, path: file.path, parentId: file.parentId ?? null, mimeType: file.mimeType, date: filmedOn(file), thumb: thumb ? thumb.toString("base64") : null, gps, firstLook: !!file.firstLook };
         continue;
       }
       const reply = await askClaude(claude, { system, prompt: libraryPrompt(file), schema, stills });
@@ -358,7 +378,7 @@ async function main() {
   // "99 For Mayur to review". Up to 300 moves a part a run.
   let refiled = 0;
   if (fileAway) {
-    const candidates = mine.filter((f) => states[f.id] === "done" && f.parentId && (mayFileAway(f.path) || /^(99|01|02)\b/.test(String(f.path ?? ""))));
+    const candidates = mine.filter((f) => (states[f.id] === "done" || states[f.id] === "firstlook") && f.parentId && (mayFileAway(f.path) || /^(99|01|02)\b/.test(String(f.path ?? ""))));
     for (let i = 0; i < candidates.length && refiled < 300; i += 500) {
       const chunk = candidates.slice(i, i + 500);
       const got = await api.libraryLabels(chunk.map((f) => f.id)).catch(() => null);
