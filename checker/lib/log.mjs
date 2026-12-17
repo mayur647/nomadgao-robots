@@ -46,5 +46,18 @@ export const log = (...parts) => {
 /** For a run's last error: in public, only the kind of error. */
 export const logError = (error) => {
   const msg = error instanceof Error ? error.message : String(error);
-  console.error(isPublic() ? `Stopped with an error (${(error?.name ?? "Error").slice(0, 40)}).` : msg);
+  console.error(isPublic() ? `Stopped with an error (${(error?.name ?? "Error").slice(0, 40)}${errorKind(msg)}).` : msg);
 };
+
+// Safe hints about what went wrong, never names or text from the library:
+// the HTTP status, and well-known error words from Google, Claude or the network.
+const KINDS = /\b(rateLimitExceeded|userRateLimitExceeded|downloadQuotaExceeded|quotaExceeded|overloaded(?:_error)?|rate_limit_error|api_error|not_found_error|invalid_request_error|authentication_error|permission_error|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timed? ?out|aborted|fetch failed|Unexpected token|JSON)\b/i;
+export function errorKind(msg) {
+  const m = String(msg);
+  const parts = [];
+  const status = m.match(/\b(?:HTTP|status)\s*:?\s*([1-5]\d\d)\b|\b([45]\d\d)\b/i);
+  if (status) parts.push(`HTTP ${status[1] ?? status[2]}`);
+  const kind = m.match(KINDS);
+  if (kind) parts.push(kind[1]);
+  return parts.length ? `: ${parts.join(", ")}` : "";
+}
