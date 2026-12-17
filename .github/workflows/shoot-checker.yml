@@ -1,0 +1,78 @@
+# The shoot checker: morning shot lists and kind feedback on new clips, four
+# times a day on GitHub's computers (no laptop needed). See checker/README.md.
+# It does nothing until the secrets below are set, and it only reads Drive.
+name: Shoot checker
+
+on:
+  schedule:
+    - cron: "30 1 * * *" # 07:00 India: shot lists (+ the night's feedback)
+    - cron: "30 7 * * *" # 13:00 India: feedback on new clips
+    - cron: "30 13 * * *" # 19:00 India: feedback on new clips
+    - cron: "30 19 * * *" # 01:00 India: quiet check, feedback goes at 07:00
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "morning, check or night (leave empty to go by the time in India)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write # lets GitHub vouch for this run to Google (no key file)
+
+concurrency:
+  group: shoot-checker
+  cancel-in-progress: false
+
+# Logs show counts only (no file names, titles, people), so the repo can be
+# public (17 Dec 2026). Set to "0" for a full log while debugging privately.
+env:
+  PUBLIC_LOGS: "1"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: checker/package-lock.json
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -filters | grep -q vidstabdetect || echo "::warning::This ffmpeg cannot measure shake; steadiness will be skipped."
+      - run: npm ci --prefix checker --no-audit --no-fund
+      # Signs in to Google as the robot account using GitHub's own short-lived
+      # identity: there is no key to leak. Google (project reel-studio-robot)
+      # only lets in mayur647/reel-studio on main, and the token it gives back
+      # can only read Drive, for one hour. The robot sees just the folders
+      # shared with it as a viewer.
+      - name: Sign in to Google (read-only Drive)
+        id: google
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1080146501802/locations/global/workloadIdentityPools/github/providers/reel-studio
+          service_account: shoot-checker@reel-studio-robot.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
+          create_credentials_file: false
+      - name: Check clips and send emails
+        working-directory: checker
+        run: node run.mjs --mode="$MODE"
+        env:
+          MODE: ${{ inputs.mode }}
+          REEL_STUDIO_URL: ${{ vars.REEL_STUDIO_URL }}
+          REEL_STUDIO_KEY: ${{ secrets.REEL_STUDIO_KEY }}
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          # "Clips inbox (Bipasha)", on top of each place's upload folder.
+          CHECKER_EXTRA_FOLDERS: ${{ vars.CHECKER_EXTRA_FOLDERS || '1xHvQcfcuTO4P5GtMyMffpQzhQCKCsvOt' }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          CHECKER_FROM: ${{ vars.CHECKER_FROM }}

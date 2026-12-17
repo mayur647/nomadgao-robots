@@ -1,0 +1,16 @@
+{
+  "name": "reel-studio-shoot-checker",
+  "private": true,
+  "type": "module",
+  "description": "Runs on GitHub's scheduled runs: morning shot lists and kind feedback on new clips. See checker/README.md.",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "nodemailer": "^10.6.6"
+  },
+  "scripts": {
+    "check": "node run.mjs"
+  }
+}

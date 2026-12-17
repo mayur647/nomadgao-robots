@@ -1,0 +1,169 @@
+# The media library: every night, the robot reads the "NomadGao Media Library"
+# Drive folder and has Claude look at new and unchecked files (what is in
+# them, and the clip rules: smoking, drinking, faces, children). See
+# checker/library.mjs. It only reads Drive.
+#
+# 13 Dec 2026 (Mayur): 14,580 files came in from Google Photos. Runs every 30
+# minutes, day and night, 60 files a run (up to about 2,800 a day), videos
+# before photos, with Claude Sonnet to keep the cost down. The runs queue one
+# behind the other (concurrency below), so they never overlap.
+name: Media library
+
+# 14 Dec 2026 (Mayur): a spend budget of Rs 7,000 more (about Rs 500 a day
+# over two weeks; fine to spend sooner for better content), then tagging stops
+# until he says, in these exact words: "I WANT YIOU TO RESTART THE TAGGING NOW".
+# Each run starts the next one itself, and stops starting them once the
+# budget is used up (a timed run every 6 hours is only a backup). To restart, raise LIBRARY_BUDGET_INR and move
+# LIBRARY_BUDGET_SINCE, then start one run by hand.
+on:
+  # A backup start every 6 hours, in case the chain stopped (Google Drive
+  # refusing downloads for the day, or a failed run). A run with the budget
+  # used up and no batches out ends without sending anything.
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      max:
+        description: "How many files to look at (1 to 60)"
+        required: false
+        default: "60"
+      mode:
+        description: "videos (download stills), photos (Drive's previews, no downloads) or compare (Haiku on photos already tagged; saves nothing)"
+        required: false
+        default: "videos"
+
+permissions:
+  contents: read
+  id-token: write # lets GitHub vouch for this run to Google (no key file)
+
+# A Haiku comparison (mode=compare) saves nothing, so it gets its own queue:
+# in the shared one, the chained photo runs pushed it out (14 Dec 2026).
+concurrency:
+  group: media-library-${{ github.event.inputs.mode == 'compare' && 'compare' || 'main' }}
+  cancel-in-progress: false
+
+# Logs show counts only (no file names, titles, people), so the repo can be
+# public (17 Dec 2026). Set to "0" for a full log while debugging privately.
+env:
+  PUBLIC_LOGS: "1"
+
+jobs:
+  library:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      id-token: write # lets GitHub vouch for this run to Google (no key file)
+      actions: write # keeps and deletes the batch details (artifacts)
+    # Three runs side by side, each with its own third of the files (13 Dec 2026).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    outputs:
+      more: ${{ steps.look.outputs.more }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: checker/package-lock.json
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - run: npm ci --prefix checker --no-audit --no-fund
+      # Same sign-in as the shoot checker: GitHub vouches for this run, Google
+      # gives a one-hour, read-only Drive token for the robot account.
+      - name: Sign in to Google (Drive - read, move, make folders)
+        id: google
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1080146501802/locations/global/workloadIdentityPools/github/providers/reel-studio
+          service_account: shoot-checker@reel-studio-robot.iam.gserviceaccount.com
+          token_format: access_token
+          # Full Drive scope, so the robot can file new uploads away (move and
+          # make folders; the code never deletes). Google still limits it to
+          # what is shared with the robot: the library folder, as Editor.
+          access_token_scopes: https://www.googleapis.com/auth/drive
+          create_credentials_file: false
+      - name: Look at the library
+        id: look
+        working-directory: checker
+        run: node library.mjs --max="${MAX:-60}" --shard="${{ matrix.shard }}/3"
+        env:
+          MAX: ${{ inputs.max }}
+          LIBRARY_VIDEOS_FIRST: "1"
+          # Files new uploads (Bipasha/Saal/Mayur content, the Inbox, loose files)
+          # into the right folders after tagging (Mayur, 14 Dec 2026).
+          LIBRARY_FILE_AWAY: "1"
+          LIBRARY_PHOTOS_PREVIEW: ${{ inputs.mode == 'photos' && '1' || '' }}
+          LIBRARY_COMPARE_MODEL: ${{ inputs.mode == 'compare' && 'claude-haiku-5-5' || '' }}
+          # Half price: files go to Claude as Message Batches; a later run
+          # collects the answers (Mayur, 14 Dec 2026).
+          LIBRARY_BATCH: "1"
+          GH_TOKEN: ${{ github.token }}
+          LIBRARY_BUDGET_INR: "7000"
+          LIBRARY_BUDGET_SINCE: "2026-12-13T20:49:00Z"
+          LIBRARY_INR_PER_USD: "96"
+          # Haiku 5.5 (Mayur, 14 Dec 2026: "move to haiku"): about a twentieth of
+          # Sonnet's price. Back to claude-sonnet-5-5 if the labels are poor.
+          CHECKER_MODEL: claude-haiku-5-5
+          REEL_STUDIO_URL: ${{ vars.REEL_STUDIO_URL }}
+          REEL_STUDIO_KEY: ${{ secrets.REEL_STUDIO_KEY }}
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          LIBRARY_FOLDER_ID: ${{ vars.LIBRARY_FOLDER_ID }}
+          # Set this secret to pay with the Claude API credits instead of Vercel's.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # What a later run needs to save the batch's answers: thumbnails, where
+      # each file was filmed, its details. Deleted once they are saved.
+      - name: Keep the batch details
+        if: steps.look.outputs.batch_name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.look.outputs.batch_name }}
+          path: ${{ steps.look.outputs.batch_dir }}/sidecar.json
+          retention-days: 5
+      # Long videos (YouTube downloads, Riverside recordings): listened to in
+      # two-minute pieces, then Reel Studio picks their best moments for reels.
+      # Up to 2 videos a night. See checker/long.mjs.
+      - name: Find moments in long videos
+        if: always() && matrix.shard == 0
+        working-directory: checker
+        run: node long.mjs
+        env:
+          REEL_STUDIO_URL: ${{ vars.REEL_STUDIO_URL }}
+          REEL_STUDIO_KEY: ${{ secrets.REEL_STUDIO_KEY }}
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          LIBRARY_FOLDER_ID: ${{ vars.LIBRARY_FOLDER_ID }}
+
+  # Work left: start the next run now, rather than wait for a timed run that
+  # GitHub may skip. Runs queue behind each other (concurrency above).
+  # Batches still out also need a run to collect them (any part's).
+  next:
+    needs: library
+    # A Haiku/Sonnet comparison never starts another run.
+    if: always() && github.event.inputs.mode != 'compare'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next run
+        run: |
+          out=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" -q '[.artifacts[] | select(.expired | not) | select(.name | startswith("library-batch-"))] | length')
+          # Only one chain: if a newer run is already waiting or going, let it
+          # carry on (14 Dec 2026: two chains ran side by side and could send
+          # the same files twice).
+          busy=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/media-library.yml/runs?per_page=20" -q "[.workflow_runs[] | select(.id > $GITHUB_RUN_ID) | select(.status==\"queued\" or .status==\"in_progress\" or .status==\"pending\" or .status==\"waiting\")] | length")
+          if [ "${busy:-0}" -gt 0 ]; then
+            echo "Another run is already going; not starting one more."
+          elif [ "$MORE" = "true" ] || [ "${out:-0}" -gt 0 ]; then
+            gh workflow run media-library.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode="${MODE:-videos}"
+          else
+            echo "Nothing left to do or collect."
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MORE: ${{ needs.library.outputs.more }}
+          MODE: ${{ inputs.mode }}
