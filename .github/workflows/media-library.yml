@@ -101,6 +101,8 @@ jobs:
           MAX: ${{ inputs.max }}
           DEFAULT_MAX: ${{ inputs.mode == 'photos' && '300' || '60' }}
           LIBRARY_LANE: ${{ (inputs.mode == 'photos' || inputs.mode == 'compare') && 'photos' || 'videos' }}
+          # Video lane: when Drive's daily download limit is hit, new videos get a first look from their preview picture.
+          LIBRARY_FIRST_LOOK: ${{ (inputs.mode == 'photos' || inputs.mode == 'compare') && '0' || '1' }}
           LIBRARY_VIDEOS_FIRST: "1"
           # Files new uploads (Bipasha/Saal/Mayur content, the Inbox, loose files)
           # into the right folders after tagging (Mayur, 14 Dec 2026).
