@@ -20,9 +20,15 @@ const FIELDS = "nextPageToken,files(id,name,mimeType,size,createdTime,imageMedia
 async function drive(token, params) {
   const url = new URL(`${API}/files`);
   url.search = new URLSearchParams({ supportsAllDrives: "true", includeItemsFromAllDrives: "true", pageSize: "500", ...params }).toString();
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error(`Drive said ${res.status} while reading the library.`);
-  return res.json();
+  // Google sometimes answers 500/503 or 429 for a moment (17 Dec 2026: one
+  // part of a run stopped on "HTTP 500"). Wait and ask again, up to 4 times.
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+    if (res?.ok) return res.json();
+    const passing = !res || res.status === 429 || res.status >= 500;
+    if (!passing || attempt >= 4) throw new Error(`Drive said ${res?.status ?? "nothing (fetch failed)"} while reading the library.`);
+    await new Promise((r) => setTimeout(r, 3000 * 2 ** attempt));
+  }
 }
 
 /** The library folder's id: LIBRARY_FOLDER_ID if set, else the shared folder by its name. */
