@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { askClaude, claudeFrom } from "./lib/ai.mjs";
 import { destinationFor, ensureUploadFolders, folderAt, mayFileAway, mayRefile, misplaced, moveFile, uploaderOf } from "./lib/fileaway.mjs";
-import { BATCH_FILE_USD, batchRequest, customIdOf, deleteArtifact, driveIdOf, filesAffordable, pendingBatches, readResult, readSidecar } from "./lib/batch.mjs";
+import { BATCH_FILE_USD, artifactPrefix, batchRequest, customIdOf, deleteArtifact, driveIdOf, filesAffordable, pendingBatches, readResult, readSidecar } from "./lib/batch.mjs";
 import { googleToken } from "./lib/drive.mjs";
 import { FOLDERS, driveRefusal, contextWithGps, contextsOf, filmedOn, findLibrary, gpsOf, housesNear, housesOf, libraryPrompt, librarySchema, librarySystem, listLibrary, parseLibraryLook, previewOf, stillsOf } from "./lib/library.mjs";
 import { DEFAULT_PLACES } from "./lib/keywords.mjs";
@@ -78,7 +78,10 @@ export function workList(files, states, max, videosFirst = false) {
 }
 
 async function main() {
-  const max = Math.max(1, Math.min(60, Number(process.argv.find((a) => a.startsWith("--max="))?.slice(6) || process.env.LIBRARY_MAX || 50)));
+  // Photos come from Drive's previews (no download limit), so a photo run takes
+  // up to 500 a part in one batch; videos stay at 60 (17 Dec 2026).
+  const cap = process.env.LIBRARY_PHOTOS_PREVIEW === "1" ? 500 : 60;
+  const max = Math.max(1, Math.min(cap, Number(process.argv.find((a) => a.startsWith("--max="))?.slice(6) || process.env.LIBRARY_MAX || 50)));
   if (!process.env.REEL_STUDIO_KEY) {
     log("Not set up yet: REEL_STUDIO_KEY is missing. Nothing to do.");
     return;
@@ -273,7 +276,10 @@ async function main() {
   const left0 = await dollarsLeft().catch(() => 0);
   const room = batchMode ? filesAffordable(left0, waiting, max) : max;
   const isPhoto = (f) => String(f.mimeType ?? "").startsWith("image/");
-  const pool = (list) => (photosPreview ? list.filter(isPhoto) : list);
+  const isVideo = (f) => String(f.mimeType ?? "").startsWith("video/");
+  // The video lane leaves photos to the photo lane, so the two never send the same file.
+  const videosOnly = process.env.LIBRARY_LANE === "videos";
+  const pool = (list) => (photosPreview ? list.filter(isPhoto) : videosOnly ? list.filter(isVideo) : list);
   const work = workList(pool(mine).filter((f) => !skip.has(f.id)), states, room, videosFirst);
   if (batchMode && room === 0 && left0 !== Infinity) {
     log("The spend budget is used up once the batches out come back. No new files are sent.");
@@ -334,7 +340,7 @@ async function main() {
       const dir = join(process.env.RUNNER_TEMP || tmpdir(), "library-batch");
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, "sidecar.json"), seal(sidecar));
-      if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `batch_name=library-batch-s${part}-${b.id}\nbatch_dir=${dir}\n`);
+      if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `batch_name=${artifactPrefix(part)}${b.id}\nbatch_dir=${dir}\n`);
       sent = requests.length;
       log(`Sent ${sent} files to Claude as batch ${b.id} (about $${(sent * BATCH_FILE_USD).toFixed(2)}). A later run saves the answers.`);
     } catch (error) {
