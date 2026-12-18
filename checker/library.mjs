@@ -190,7 +190,10 @@ async function main() {
       type: String(file.mimeType).startsWith("video/") ? "video" : "photo",
       date: file.date ?? filmedOn(file),
       ...seen,
-      thumb: thumb ?? null,
+      // 18 Dec 2026 (Mayur): no thumbnails are sent or stored any more (they
+      // filled the free database and Vercel's transfer); the app shows Drive's
+      // own preview. LIBRARY_SEND_THUMBS=1 would turn it back on.
+      thumb: process.env.LIBRARY_SEND_THUMBS === "1" ? (thumb ?? null) : null,
     });
     saved++;
     if (seen.smoking) {
@@ -336,7 +339,7 @@ async function main() {
         const customId = customIdOf(file.id);
         if (!customId) continue;
         requests.push(batchRequest(claude.model, { customId, system, prompt: libraryPrompt(file), schema, stills }));
-        sidecar.files[customId] = { name: file.name, path: file.path, parentId: file.parentId ?? null, mimeType: file.mimeType, date: filmedOn(file), thumb: thumb ? thumb.toString("base64") : null, gps, firstLook: !!file.firstLook };
+        sidecar.files[customId] = { name: file.name, path: file.path, parentId: file.parentId ?? null, mimeType: file.mimeType, date: filmedOn(file), thumb: process.env.LIBRARY_SEND_THUMBS === "1" && thumb ? thumb.toString("base64") : null, gps, firstLook: !!file.firstLook };
         continue;
       }
       const reply = await askClaude(claude, { system, prompt: libraryPrompt(file), schema, stills });
