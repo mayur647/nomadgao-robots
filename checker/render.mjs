@@ -37,7 +37,7 @@ import {
 } from "./lib/render.mjs";
 import { studio } from "./lib/reelstudio.mjs";
 import { askClaude, claudeFrom } from "./lib/ai.mjs";
-import { REEL_CHECK_MODEL, REEL_CHECK_SCHEMA, REEL_CHECK_SYSTEM, reelCheckVerdict, stillsFromFile } from "./lib/reelcheck.mjs";
+import { CHOOSE_SCHEMA, CHOOSE_SYSTEM, LETTERS, REEL_CHECK_MODEL, REEL_CHECK_SCHEMA, REEL_CHECK_SYSTEM, chooseVerdict, reelCheckVerdict, stillsFromFile } from "./lib/reelcheck.mjs";
 
 const run = promisify(execFile);
 import { log, logError } from "./lib/log.mjs";
@@ -161,6 +161,71 @@ async function checkClip(check, job, i, clip) {
   return bad;
 }
 
+/**
+ * A few 512 px stills of a clip straight from Drive, without downloading it:
+ * ffmpeg reads only the bytes around each moment (18 Dec 2026). [] when Drive
+ * won't give them (quota, a missing file); the caller then skips the option.
+ */
+export async function remoteStills(token, clip, dir, tag) {
+  const url = `${DRIVE}/files/${encodeURIComponent(clip.driveId)}?alt=media&supportsAllDrives=true`;
+  const headers = ["-headers", `Authorization: Bearer ${token}\r\n`];
+  let at = [null];
+  if (clip.isVideo) {
+    const { stdout } = await run("ffprobe", ["-v", "error", ...headers, "-show_entries", "format=duration", "-of", "csv=p=0", url], { timeout: 60_000 }).catch(() => ({ stdout: "" }));
+    const length = Number.parseFloat(String(stdout).trim());
+    if (!(length > 0)) return [];
+    at = [0.15, 0.5, 0.85].map((f) => f * length);
+  }
+  const out = [];
+  for (const [k, t] of at.entries()) {
+    const file = join(dir, `opt-${tag}-${k}.jpg`);
+    const seek = t === null ? [] : ["-ss", t.toFixed(2)];
+    await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...seek, ...headers, "-i", url, "-frames:v", "1", "-vf", "scale=512:512:force_original_aspect_ratio=decrease", "-q:v", "5", file], { timeout: 90_000 })
+      .then(async () => out.push(await readFile(file)))
+      .catch(() => {});
+    await rm(file, { force: true });
+  }
+  return out;
+}
+
+/**
+ * The pick and its backups for one line, compared on real frames by Sonnet in
+ * one call (18 Dec 2026). Every option gets its 1-5 score saved, one that
+ * breaks a house rule is flagged so it is never picked again, and the best
+ * clean one is returned. null = no backups, no check, or no answer: the old
+ * one-clip path runs instead. { use: -1 } = every option broke a rule.
+ */
+async function chooseClip(check, job, i, token, dir) {
+  const main = job.clips[i];
+  if (!check || typeof main.startMs === "number" || !Array.isArray(main.options) || !main.options.length) return null;
+  const all = [main, ...main.options].slice(0, LETTERS.length);
+  const shown = [];
+  for (const [k, c] of all.entries()) {
+    const stills = await remoteStills(token, c, dir, `${i}-${k}`);
+    if (stills.length) shown.push({ clip: c, stills });
+  }
+  if (!shown.length) return null;
+  const line = job.lines[i];
+  const prompt = `Line ${i + 1} of “${job.title}”: “${unbracket(line.say)}”${line.shows ? `\nIt should show: ${line.shows}` : ""}\n\n${shown
+    .map((s, k) => `Option ${LETTERS[k]}: ${s.stills.length} still${s.stills.length === 1 ? "" : "s"} (${s.clip.isVideo ? "video" : "photo"})`)
+    .join("\n")}\n\nThe stills come in that order.`;
+  const reply = await askClaude(check.claude, { system: CHOOSE_SYSTEM, prompt, schema: CHOOSE_SCHEMA, stills: shown.flatMap((s) => s.stills) }).catch(() => null);
+  const verdict = reply ? chooseVerdict(reply.text, shown.length) : null;
+  if (!verdict) return null;
+  for (const [k, o] of verdict.options.entries()) {
+    const c = shown[k].clip;
+    if (o.quality) await check.api.rateClip(c.clipId, o.quality).catch(() => {});
+    if (o.broken.length && o.seen) {
+      log(`  line ${i + 1}, option ${LETTERS[k]} held back by Sonnet: ${o.broken.join(", ")}. ${o.why}`);
+      await check.api.flagClip({ clipId: c.clipId, ...o.flags, why: o.why }).catch(() => {});
+    }
+  }
+  const scores = verdict.options.map((o, k) => `${LETTERS[k]} ★${o.quality ?? "?"}${o.broken.length ? " ✗" : ""}`).join(", ");
+  if (verdict.best < 0) return { use: -1, why: verdict.options.map((o) => o.why).filter(Boolean).join("; ") || "every option broke a rule" };
+  log(`  line ${i + 1}: ${scores} → ${LETTERS[verdict.best]}`);
+  return { use: verdict.best, clip: shown[verdict.best].clip };
+}
+
 const heldBack = (list) =>
   new Error(`Sonnet held back ${list.length === 1 ? "a clip" : `${list.length} clips`} (${list.join("; ")}). Tap Pick clips again: ${list.length === 1 ? "it" : "they"} won't be picked again.`);
 
@@ -175,9 +240,19 @@ async function cutVideo(job, { base, key, token, saveToken, folderId, dir, check
 
   const parts = [];
   const refused = [];
+  const chosen = [];
   for (let i = 0; i < job.clips.length; i++) {
-    const clip = await fetchClip(token, job.clips[i], dir, i);
-    const bad = await checkClip(check, job, i, clip);
+    // With backups, Sonnet compares real frames first and only the chosen clip
+    // is downloaded (18 Dec 2026); without, the old download-then-check.
+    const choice = refused.length ? null : await chooseClip(check, job, i, token, dir);
+    if (choice?.use === -1) {
+      refused.push(`clip ${i + 1} and its backups: ${choice.why}`);
+      continue;
+    }
+    const source = choice ? choice.clip : job.clips[i];
+    if (choice && source.clipId !== job.clips[i].clipId) chosen.push({ line: i + 1, clipId: source.clipId });
+    const clip = await fetchClip(token, source, dir, i);
+    const bad = choice ? null : await checkClip(check, job, i, clip);
     if (bad) {
       refused.push(`clip ${i + 1}: ${bad.broken.join(", ")}`);
       await rm(clip.path, { force: true });
@@ -235,7 +310,8 @@ async function cutVideo(job, { base, key, token, saveToken, folderId, dir, check
     await ffmpeg(mixArgs({ video: joined, voice, music: null, seconds: total, out: plain }));
     outputs.plain = await upload(saveToken, folderId, plain, driveName(job.title, "no music", "mp4"), "video/mp4");
   }
-  return { outputs, note: `${w}x${h}, ${Math.round(total)} seconds, ${job.clips.length} clips.` };
+  const swapped = chosen.length ? ` ${chosen.length} swapped for a better backup.` : "";
+  return { outputs, note: `${w}x${h}, ${Math.round(total)} seconds, ${job.clips.length} clips.${swapped}`, chosen };
 }
 
 async function makeCover(job, { token, saveToken, folderId, dir, base = null, check = null }) {
@@ -355,7 +431,7 @@ async function main() {
             : job.kind === "moment"
               ? await cutMoment(job, { token, saveToken: drive.token, folderId, dir, base })
             : await cutVideo(job, { base, key, token, saveToken: drive.token, folderId, dir, check });
-      await api.renderReport(job.id, "done", done.note, done.outputs);
+      await api.renderReport(job.id, "done", done.note, done.outputs, done.chosen ?? []);
       log(`  done: ${done.note}`);
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
