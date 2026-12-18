@@ -63,3 +63,83 @@ export async function stillsFromFile(path, isVideo, seconds = 0) {
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+// ------------------------------------------------------------------ choosing from real frames
+// Mayur, 18 Dec 2026: "the best shots should be ranked 5 … it should try to
+// pick from 5". Reel Studio picks a clip and up to two backups per line from
+// the descriptions; here Sonnet sees real stills of all of them at once,
+// scores each 1 to 5, checks the house rules, and says which to use.
+
+export const QUALITY_RUBRIC = `quality, 1 to 5, for the picture only:
+  5: sharp, well lit, steady, a clear subject, a real moment, works cropped to a tall 9:16 frame, nothing to cut away.
+  4: good and usable, one small flaw (a bit dark, busy, subject a little off-centre).
+  3: usable but ordinary (flat light, little happening).
+  2: weak: soft, very dark or blown out, shaky, awkward crop, subject hard to see.
+  1: not usable: blurred, black, an accident.`;
+
+export const CHOOSE_SYSTEM = `You choose the footage for one line of an Instagram reel for The Hotpot House (a hotpot restaurant) or NomadGao (social stays). You see a few stills from each option, labelled A, B, C. For every option answer:
+- ${QUALITY_RUBRIC}
+- smoking: anyone smoking or holding a cigarette, joint, cigar, vape or hookah, or smoke that clearly comes from one. Cooking steam from a hotpot is not smoke. When unsure, true.
+- alcohol: beer, wine, spirits, cocktails or bottles of them, a bar counter with drinks, or a drinking game. Tea, coffee, juice, water and soft drinks are not alcohol. When unsure, true.
+- child: any child (under about 16) can be seen. When unsure, true.
+- why: at most 12 words on what you see (and what broke a rule, if any).
+Then best: the letter of the option to use, among those with smoking, alcohol and child all false. Showing what the line says comes first; among options that fit, the higher quality. "" if every option breaks a rule.`;
+
+export const CHOOSE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["options", "best"],
+  properties: {
+    options: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["option", "quality", "smoking", "alcohol", "child", "why"],
+        properties: {
+          option: { type: "string" },
+          quality: { type: "integer", enum: [1, 2, 3, 4, 5] },
+          smoking: { type: "boolean" },
+          alcohol: { type: "boolean" },
+          child: { type: "boolean" },
+          why: { type: "string" },
+        },
+      },
+    },
+    best: { type: "string" },
+  },
+};
+
+export const LETTERS = ["A", "B", "C", "D"];
+
+/**
+ * Sonnet's choice → per option {quality, flags, broken, why} and the index to
+ * use (-1 when every option breaks a rule). null when the answer can't be read
+ * (the robot then falls back to the old one-clip check). An option Sonnet left
+ * out is treated as breaking the rules, to be safe.
+ */
+export function chooseVerdict(answer, count) {
+  let r;
+  try {
+    r = JSON.parse(String(answer ?? "").replace(/^```(?:json)?\s*|\s*```$/g, ""));
+  } catch {
+    return null;
+  }
+  if (!r || !Array.isArray(r.options)) return null;
+  const options = Array.from({ length: count }, (_, i) => {
+    const o = r.options.find((x) => String(x?.option ?? "").trim().toUpperCase() === LETTERS[i]);
+    const flags = { smoking: o?.smoking !== false, alcohol: o?.alcohol !== false, child: o?.child !== false };
+    const broken = Object.entries(flags)
+      .filter(([, v]) => v)
+      .map(([k]) => k);
+    const quality = Number.isInteger(o?.quality) && o.quality >= 1 && o.quality <= 5 ? o.quality : null;
+    return { quality, flags, broken, why: String(o?.why ?? "").slice(0, 200), seen: !!o };
+  });
+  const ok = options.map((o, i) => (o.broken.length ? -1 : i)).filter((i) => i >= 0);
+  let best = LETTERS.indexOf(String(r.best ?? "").trim().toUpperCase());
+  if (best >= count || !ok.includes(best)) {
+    // Sonnet named nothing usable: take the best-scored clean option, the pick first on a tie.
+    best = ok.sort((a, b) => (options[b].quality ?? 0) - (options[a].quality ?? 0) || a - b)[0] ?? -1;
+  }
+  return { options, best };
+}

@@ -200,7 +200,7 @@ export function librarySchema(places = DEFAULT_PLACES) {
   return {
   type: "object",
   additionalProperties: false,
-  required: ["description", "tags", "faces", "child", "smoking", "alcohol", "context", "kind"],
+  required: ["description", "tags", "faces", "child", "smoking", "alcohol", "context", "kind", "quality"],
   properties: {
     description: { type: "string" },
     tags: { type: "array", items: { type: "string" } },
@@ -212,6 +212,7 @@ export function librarySchema(places = DEFAULT_PLACES) {
     // an enum on a ["string", "null"] type (batch error, 14 Dec 2026).
     context: { anyOf: [{ type: "string", enum: contextsOf(places) }, { type: "null" }] },
     kind: { type: "string", enum: KINDS },
+    quality: { type: "integer", enum: [1, 2, 3, 4, 5] },
   },
   };
 }
@@ -243,6 +244,13 @@ Answer:
   - Goa: palm and coconut trees, beaches and sea, Portuguese-style houses, red laterite stone, paddy with low green hills and no snow. People in shorts, light cotton and slippers are a hint (never enough on its own).
   Goa has hills but never snow-capped or high mountains. A Himachal file not at the Dharamkot house or the Hotpot House (a trip to Naggar, Manali or Kasol) gets "nomadgao" or null, with the tag "himachal" and the place's name when you can tell. Otherwise use the folders, then what you see; a brand when its house is unclear; null if you can't tell.
 - kind: "business" if it could belong in the brands' social media (the stays, the restaurant, food, guests, events, the places around them, travel and workation content); "personal" if it is family or private life with nothing of the businesses in it (family at home, relatives, private trips, selfies, the founder's children); "document" for a photo of a paper, ID, bill, receipt, menu draft, whiteboard or a page of text; "screenshot" for a phone or computer screen capture; "junk" for an accidental shot (pocket, black or blurred frame, floor, finger over the lens). When unsure between business and personal, "personal".
+- quality: how good it looks as a shot for a reel, 1 to 5 (Mayur, 18 Dec 2026: the reel maker picks 5s first). Judge only the picture, not whether it fits a brand.
+  5: sharp, well lit, steady, a clear subject, a real moment (people laughing, food being served, a view at its best), works cropped to a tall 9:16 frame, nothing to cut away.
+  4: good and usable, one small flaw (a bit dark, a slightly busy frame, the subject a little off-centre).
+  3: usable but ordinary (flat light, nothing much happening, an average snapshot).
+  2: weak: soft focus, very dark or blown out, shaky, awkward crop, the subject hard to see.
+  1: not usable: blurred, black, pocket or floor shot, finger over the lens, an accident.
+  Documents, screenshots and junk are 1 or 2. Most good phone footage is 3 or 4; keep 5 for shots that stand out.
 
 The keyword map (group: words):
 ${mapForPrompt()}`;
@@ -287,6 +295,7 @@ export function parseLibraryLook(text, contexts = CONTEXTS) {
     smoking: raw.smoking,
     alcohol: raw.alcohol,
     context: contexts.includes(raw.context) ? raw.context : null,
+    quality: Number.isInteger(raw.quality) && raw.quality >= 1 && raw.quality <= 5 ? raw.quality : null,
   };
 }
 
