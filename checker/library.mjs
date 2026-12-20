@@ -68,11 +68,16 @@ export function budgetLeft(env, spent) {
   return inr / rate - (Number(spent) || 0);
 }
 
+/** A file Drive says has no bytes. Listings without a size count as not empty. */
+export const isEmpty = (f) => f.size !== undefined && f.size !== null && String(f.size) !== "" && Number(f.size) === 0;
+
 export function workList(files, states, max, videosFirst = false) {
   const rank = { new: 0, link: 1, check: 2, firstlook: 3 };
   const kind = (f) => (videosFirst && !String(f.mimeType ?? "").startsWith("video/") ? 1 : 0);
   return files
-    .filter((f) => states[f.id] && states[f.id] !== "done" && !isScreenshot(f.name) && folderRank(f.path) !== null)
+    // Empty files (0 bytes, e.g. a failed upload) can never be opened; Drive
+    // answers them "416" and they stopped every video run (20 Dec 2026).
+    .filter((f) => states[f.id] && states[f.id] !== "done" && !isScreenshot(f.name) && folderRank(f.path) !== null && !isEmpty(f))
     .sort((a, b) => kind(a) - kind(b) || folderRank(a.path) - folderRank(b.path) || rank[states[a.id]] - rank[states[b.id]] || String(b.createdTime).localeCompare(String(a.createdTime)))
     .slice(0, max);
 }
@@ -319,6 +324,12 @@ async function main() {
       let { stills, thumb, refused } = fromPreview ? await previewOf(token, file) : await stillsOf(token, file);
       if (stills.length === 0 && !fromPreview) {
         const why = await driveRefusal(token, file);
+        // 416 = the file is empty or cut short: skip it, but it says nothing
+        // about Drive letting the robot in, so it doesn't count to the stop rule.
+        if (/^416\b/.test(String(why))) {
+          log(`${file.name}: the file is empty in Drive (416); skipped.`);
+          continue;
+        }
         refusedInARow = why ? refusedInARow + 1 : 0;
         if (/quota|limit/i.test(String(why)) && firstLooks && states[file.id] !== "firstlook") {
           // Drive's daily download limit: from here on this run uses previews.
