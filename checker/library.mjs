@@ -122,12 +122,22 @@ async function main() {
   const files = await listLibrary(token, folderId);
   log(`The robot can read the library: ${files.length} photos and videos.`);
 
+  // Lean asking (20 Dec 2026, after Neon's monthly transfer ran out): each
+  // part asks only about its own files, and Reel Studio answers only the ones
+  // that still need a look; a file it leaves out is done.
+  // --shard=1/3: three runs side by side each take their own third of the files (13 Dec 2026).
+  const [part, parts] = (process.argv.find((a) => a.startsWith("--shard="))?.slice(8) || "0/1").split("/").map(Number);
+  const mine = parts > 1 ? files.filter((f) => shardOf(f.id, parts) === part) : files;
+  const asked = mine;
   const states = {};
-  for (let i = 0; i < files.length; i += 500) {
-    Object.assign(states, (await api.libraryStates(files.slice(i, i + 500).map((f) => ({ id: f.id, name: f.name })))).states);
+  for (let i = 0; i < asked.length; i += 500) {
+    const chunk = asked.slice(i, i + 500);
+    const r = await api.libraryStates(chunk.map((f) => ({ id: f.id, name: f.name })));
+    if (r.open) for (const f of chunk) states[f.id] = "done";
+    Object.assign(states, r.states);
   }
   const count = (s) => Object.values(states).filter((x) => x === s).length;
-  log(`New: ${count("new")}. From the old sheet, to link: ${count("link")}. To check: ${count("check")}. Done: ${count("done")}.`);
+  log(`In this part: new ${count("new")}, to link ${count("link")}, to check ${count("check")}, done ${count("done")}.`);
 
   // Photos from Drive's previews (LIBRARY_PHOTOS_PREVIEW=1): only photos, no
   // downloads, for when Drive refuses downloads (14 Dec 2026).
@@ -137,10 +147,7 @@ async function main() {
   const firstLooks = process.env.LIBRARY_FIRST_LOOK === "1";
   if (photosPreview) log("Photos only, from Drive's previews (no downloads).");
   const videosFirst = !photosPreview && process.env.LIBRARY_VIDEOS_FIRST === "1";
-  if (videosFirst) log(`Videos first: ${files.filter((f) => f.mimeType.startsWith("video/") && states[f.id] && states[f.id] !== "done").length} videos still to look at.`);
-  // --shard=1/3: three runs side by side each take their own third of the files (13 Dec 2026).
-  const [part, parts] = (process.argv.find((a) => a.startsWith("--shard="))?.slice(8) || "0/1").split("/").map(Number);
-  const mine = parts > 1 ? files.filter((f) => shardOf(f.id, parts) === part) : files;
+  if (videosFirst) log(`Videos first: ${asked.filter((f) => f.mimeType.startsWith("video/") && states[f.id] && states[f.id] !== "done").length} videos still to look at.`);
   // Saves what Claude saw about one file (one at a time, or from a batch).
   let saved = 0;
   let smoking = 0;
@@ -414,7 +421,11 @@ async function main() {
   log(`Still to look at in this part: ${left}.`);
   // Batches still out (or just sent) always need a later run to collect them,
   // even once the budget is used up; new work only while the budget lasts.
-  const more = sent > 0 || waiting > 0 || (!stopped && !driveBlocked && (saved > 0 || batchMode) && left > 0);
+  // Only when this run got somewhere (20 Dec 2026): before, batch mode asked
+  // for another run whenever anything was left, so runs that could read
+  // nothing (Drive's limit) restarted every few minutes all day. Now such a
+  // part waits for the next timed run, every 6 hours.
+  const more = sent > 0 || waiting > 0 || (!stopped && !driveBlocked && saved > 0 && left > 0);
   if (process.env.GITHUB_OUTPUT && more) await appendFile(process.env.GITHUB_OUTPUT, "more=true\n");
 }
 

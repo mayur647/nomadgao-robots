@@ -33,7 +33,8 @@ export function studio({ url = process.env.REEL_STUDIO_URL || "https://reel-stud
     // Claude looks at one clip; Reel Studio pays with the Vercel team's AI credit.
     look: (ask) => call("/api/checker/look", { method: "POST", body: JSON.stringify(ask) }),
     // The media library (checker/library.mjs).
-    libraryStates: (files) => call("/api/checker/library", { method: "POST", body: JSON.stringify({ files }) }),
+    // open: Reel Studio answers only the files that still need a look (20 Dec 2026).
+    libraryStates: (files) => call("/api/checker/library", { method: "POST", body: JSON.stringify({ files, open: true }) }),
     saveLibraryLook: (look) => call("/api/checker/library/save", { method: "POST", body: JSON.stringify(look) }),
     libraryProgress: () => call("/api/checker/library"),
     // One move the robot made in Drive (filing a new upload away), for the record.
