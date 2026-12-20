@@ -19,6 +19,9 @@ const SAFE = [
   /^No Claude key here/,
   /^Another run is already going/,
   /^(Done|Nothing to do|No jobs?)\b/i,
+  /^Catalogue: \d+ clips, \d+ KB\./,
+  /^(Made|Refreshed) the sheet\b/,
+  /^Catalogue: Google won't let the robot make the sheet/,
 ];
 
 /** File names, quoted text and folder paths taken out of a line that is otherwise safe. */
@@ -51,7 +54,7 @@ export const logError = (error) => {
 
 // Safe hints about what went wrong, never names or text from the library:
 // the HTTP status, and well-known error words from Google, Claude or the network.
-const KINDS = /\b(rateLimitExceeded|userRateLimitExceeded|downloadQuotaExceeded|quotaExceeded|overloaded(?:_error)?|rate_limit_error|api_error|not_found_error|invalid_request_error|authentication_error|permission_error|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timed? ?out|aborted|fetch failed|Unexpected token|JSON)\b/i;
+const KINDS = /\b(storageQuotaExceeded|insufficientFilePermissions|rateLimitExceeded|userRateLimitExceeded|downloadQuotaExceeded|quotaExceeded|overloaded(?:_error)?|rate_limit_error|api_error|not_found_error|invalid_request_error|authentication_error|permission_error|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timed? ?out|aborted|fetch failed|Unexpected token|JSON)\b/i;
 export function errorKind(msg) {
   const m = String(msg);
   const parts = [];

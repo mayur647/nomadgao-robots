@@ -11,7 +11,7 @@ import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { googleToken } from "./lib/drive.mjs";
 import { findLibrary } from "./lib/library.mjs";
-import { log } from "./lib/log.mjs";
+import { log, logError } from "./lib/log.mjs";
 import { studio } from "./lib/reelstudio.mjs";
 
 export const SHEET_NAME = "NomadGao Library catalogue";
@@ -97,7 +97,10 @@ async function allRows(api) {
 async function drive(token, url, init = {}) {
   const res = await fetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`Drive said ${res.status}: ${body?.error?.message ?? "no reason"}`);
+  if (!res.ok) {
+    const reason = body?.error?.errors?.[0]?.reason ?? "";
+    throw new Error(`Drive said ${res.status} ${reason}: ${body?.error?.message ?? "no reason"}`);
+  }
   return body;
 }
 
@@ -128,6 +131,14 @@ async function saveSheet(token, folderId, csv) {
     method: "POST",
     headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
     body,
+  }).catch((error) => {
+    // A robot account has no Drive space of its own, so Google may refuse to
+    // let it own a new file. Then Mayur makes the empty sheet once, and the
+    // robot only refreshes it from then on.
+    if (/storageQuotaExceeded|403/.test(error.message)) {
+      log(`Catalogue: Google won't let the robot make the sheet. Make an empty Google Sheet called "${SHEET_NAME}" in the library folder; the robot fills it.`);
+    }
+    throw error;
   });
   return { id: r.id, link: r.webViewLink, made: true };
 }
@@ -153,7 +164,7 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
-    log(`Catalogue failed: ${error.message}`);
+    logError(error);
     process.exit(1);
   });
 }
