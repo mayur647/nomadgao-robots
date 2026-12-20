@@ -58,6 +58,9 @@ export function studio({ url = process.env.REEL_STUDIO_URL || "https://reel-stud
     // A clip Sonnet held back before a reel (14 Dec 2026): never picked again.
     flagClip: (flag) => call("/api/checker/clips/flag", { method: "POST", body: JSON.stringify(flag) }, 2),
     // Sonnet's 1-5 score from a clip's real frames (18 Dec 2026).
+    // One page of the whole library for the Drive catalogue sheet (20 Dec 2026).
+    libraryCatalogue: (after, limit = 2000) =>
+      call(`/api/checker/library/catalogue?${new URLSearchParams({ ...(after ? { after } : {}), limit: String(limit) })}`),
     rateClip: (clipId, quality) => call("/api/checker/clips/rate", { method: "POST", body: JSON.stringify({ clipId, quality }) }, 2),
     // chosen: lines where a backup clip was used after looking at real frames (18 Dec 2026).
     renderReport: (id, state, note, outputs = {}, chosen = []) =>

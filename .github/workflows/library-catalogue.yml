@@ -1,0 +1,48 @@
+# The library catalogue (20 Dec 2026): once a day, every clip Reel Studio knows
+# (file name, tags, description, quality, where it was used, last used, Drive
+# link) is copied into the Google Sheet "NomadGao Library catalogue" in the
+# NomadGao Media Library folder, so Mayur can search it without Reel Studio.
+# Same sheet and link every day; the robot never deletes anything.
+name: Library catalogue
+on:
+  schedule:
+    - cron: "41 20 * * *" # 02:11 India, after the day's tagging
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write # lets GitHub vouch for this run to Google (no key file)
+concurrency:
+  group: library-catalogue
+  cancel-in-progress: false
+jobs:
+  catalogue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: checker/package-lock.json
+      - run: npm ci --prefix checker --no-audit --no-fund
+      - name: Sign in to Google (Drive)
+        id: google
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1080146501802/locations/global/workloadIdentityPools/github/providers/reel-studio
+          service_account: shoot-checker@reel-studio-robot.iam.gserviceaccount.com
+          token_format: access_token
+          # Drive scope to make and refresh the one sheet in the library
+          # folder (shared with the robot as Editor). The code never deletes.
+          access_token_scopes: https://www.googleapis.com/auth/drive
+          create_credentials_file: false
+      - name: Copy the catalogue to the sheet
+        working-directory: checker
+        run: node catalogue.mjs
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          LIBRARY_FOLDER_ID: ${{ vars.LIBRARY_FOLDER_ID }}
+          REEL_STUDIO_URL: ${{ vars.REEL_STUDIO_URL }}
+          REEL_STUDIO_KEY: ${{ secrets.REEL_STUDIO_KEY }}
+          PUBLIC_LOGS: "1"
