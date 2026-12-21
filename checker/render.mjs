@@ -135,12 +135,29 @@ async function grabFrame(token, clip, dir) {
 }
 
 /** One clip from the library, downloaded once per job. */
+/**
+ * Where to start a video clip. A scene's best second when there is one
+ * (21 Dec 2026: reels used the first second of every file, wherever the good
+ * moment was), moved back if the line needs more than is left; otherwise a
+ * little after the start, as before.
+ */
+export function cutIn(have, need, cutFromMs = null) {
+  if (!(have > 0)) return 0;
+  if (typeof cutFromMs === "number" && cutFromMs >= 0) {
+    const want = cutFromMs / 1000;
+    return Math.max(0, Math.min(want, have - need - 0.1));
+  }
+  return have > need + 1 ? Math.min(1, (have - need) / 3) : 0;
+}
+
 async function fetchClip(token, clip, dir, i) {
   const meta = await driveFile(token, clip.driveId);
   const ext = (meta.name.match(/\.[A-Za-z0-9]{2,5}$/) ?? [clip.isVideo ? ".mp4" : ".jpg"])[0];
   const path = join(dir, `clip${i}${ext}`);
   await download(token, meta, path, 2.5e9);
-  return { path, isVideo: /^video\//.test(meta.mimeType ?? "") || clip.isVideo };
+  // A scene of a video (21 Dec 2026) carries where to cut in.
+  const cutFromMs = typeof clip.cutFromMs === "number" ? clip.cutFromMs : null;
+  return { path, isVideo: /^video\//.test(meta.mimeType ?? "") || clip.isVideo, cutFromMs };
 }
 
 /**
@@ -275,7 +292,7 @@ async function cutVideo(job, { base, key, token, saveToken, folderId, dir, check
       captions.push({ ...pieces[k], file });
     }
     const have = clip.isVideo ? await seconds(clip.path) : 0;
-    const startAt = clip.isVideo && have > lengths[i] + 1 ? Math.min(1, (have - lengths[i]) / 3) : 0;
+    const startAt = clip.isVideo ? cutIn(have, lengths[i], clip.cutFromMs) : 0;
     const slow = clip.isVideo ? stretch(have - startAt, lengths[i]) : 1;
     const out = join(dir, `part${i}.mp4`);
     await ffmpeg(
