@@ -1,0 +1,60 @@
+# Scene tagging (21 Dec 2026): every hour the robot splits up to 40 tagged
+# videos into scenes (what happens when, tags, 1-5 quality, the best second to
+# cut in, and the smoking / alcohol / child flags), reading frames straight
+# from Drive without downloading. Reel Studio offers each scene as a clip and
+# reels cut in at its best second. Karaoke, music and party videos go first.
+# Uses Haiku and the same Rs 7,000 tagging budget; stops when it is used up.
+name: Scenes
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      max:
+        description: "Videos this run (1-60)"
+        default: "40"
+permissions:
+  contents: read
+  id-token: write # lets GitHub vouch for this run to Google (no key file)
+concurrency:
+  group: scenes
+  cancel-in-progress: false
+jobs:
+  scenes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: checker/package-lock.json
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - run: npm ci --prefix checker --no-audit --no-fund
+      - name: Sign in to Google (Drive)
+        id: google
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1080146501802/locations/global/workloadIdentityPools/github/providers/reel-studio
+          service_account: shoot-checker@reel-studio-robot.iam.gserviceaccount.com
+          token_format: access_token
+          # Read-only: the scene robot only reads frames.
+          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
+          create_credentials_file: false
+      - name: Find the scenes
+        working-directory: checker
+        run: node scenes.mjs --max=${{ inputs.max || '40' }}
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          REEL_STUDIO_URL: ${{ vars.REEL_STUDIO_URL }}
+          REEL_STUDIO_KEY: ${{ secrets.REEL_STUDIO_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CHECKER_MODEL: claude-haiku-5-5
+          LIBRARY_BUDGET_INR: "7000"
+          LIBRARY_BUDGET_SINCE: "2026-12-13T20:49:00Z"
+          LIBRARY_INR_PER_USD: "96"
+          PUBLIC_LOGS: "1"
