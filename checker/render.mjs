@@ -140,6 +140,9 @@ async function grabFrame(token, clip, dir) {
  * (21 Dec 2026: reels used the first second of every file, wherever the good
  * moment was), moved back if the line needs more than is left; otherwise a
  * little after the start, as before.
+ * @param {number} have seconds the clip has
+ * @param {number} need seconds the line needs
+ * @param {number | null} [cutFromMs] the scene's best second, in ms
  */
 export function cutIn(have, need, cutFromMs = null) {
   if (!(have > 0)) return 0;
