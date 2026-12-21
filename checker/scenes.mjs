@@ -71,7 +71,7 @@ export function frameTimes(seconds, count = 16) {
 }
 
 /** Claude's scenes → what Reel Studio saves (ms), kept inside the video and in order. */
-export function readScenes(text, seconds) {
+export function readScenes(text, seconds, times = []) {
   let r;
   try {
     r = JSON.parse(String(text ?? "").replace(/^```(?:json)?\s*|\s*```$/g, ""));
@@ -83,7 +83,12 @@ export function readScenes(text, seconds) {
   return r.scenes
     .map((s) => {
       const from = clampS(s.from);
-      const to = Math.max(clampS(s.to), Math.min(seconds, from + 1));
+      // A scene runs until the next frame looked at (or the end), not just to
+      // the last frame it was seen in (21 Dec 2026: short walk-throughs came
+      // out as 1-second scenes).
+      const seen = Math.max(clampS(s.to), from);
+      const next = times.find((t) => t > seen + 0.05);
+      const to = Math.max(Math.min(seconds, next ?? (times.length ? seconds : seen)), Math.min(seconds, from + 1));
       const best = Math.min(Math.max(clampS(s.best), from), to);
       return {
         startMs: Math.round(from * 1000),
@@ -139,7 +144,7 @@ async function main() {
         logError(e);
         return null;
       });
-      const found = reply ? readScenes(reply.text, seconds) : null;
+      const found = reply ? readScenes(reply.text, seconds, stills.map((x) => x.at)) : null;
       if (!found) continue;
       await api.saveScenes(v.clipId, found);
       saved += 1;
