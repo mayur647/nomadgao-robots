@@ -1,20 +1,17 @@
 #!/usr/bin/env node
 // The library catalogue (20 Dec 2026): every clip Reel Studio knows, with its
-// tags, description and where it was used, copied once a day into a Google
-// Sheet in the NomadGao Media Library folder. Mayur asked for it so he can find
-// things without Reel Studio. The sheet keeps the same link: the robot finds it
-// by name and replaces its contents; it never deletes anything else.
+// tags, description and where it was used, copied once a day into the tab
+// "Library catalogue" of Mayur's sheet (the same sheet as his missing-shots
+// list, 21 Dec 2026). He asked for it so he can find things without Reel
+// Studio. Same sheet and link every day; only that one tab is rewritten.
 //
 //   node catalogue.mjs          make or refresh the sheet
 //   node catalogue.mjs --dry    write catalogue.csv here, touch no Drive file
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { googleToken } from "./lib/drive.mjs";
-import { findLibrary } from "./lib/library.mjs";
 import { log, logError } from "./lib/log.mjs";
 import { studio } from "./lib/reelstudio.mjs";
-
-export const SHEET_NAME = "NomadGao Library catalogue";
 
 export const HEADER = [
   "File name",
@@ -104,43 +101,58 @@ async function drive(token, url, init = {}) {
   return body;
 }
 
-/** Make the sheet, or replace the contents of the one already there (same link). */
-async function saveSheet(token, folderId, csv) {
-  const q = new URLSearchParams({
-    q: `name = '${SHEET_NAME}' and '${folderId}' in parents and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`,
-    fields: "files(id,name)",
-    supportsAllDrives: "true",
-    includeItemsFromAllDrives: "true",
-  });
-  const found = await drive(token, `https://www.googleapis.com/drive/v3/files?${q}`);
-  const existing = found.files?.[0]?.id;
-  if (existing) {
-    const r = await drive(token, `https://www.googleapis.com/upload/drive/v3/files/${existing}?uploadType=media&supportsAllDrives=true&fields=id,webViewLink`, {
-      method: "PATCH",
-      headers: { "Content-Type": "text/csv" },
-      body: csv,
-    });
-    return { id: r.id, link: r.webViewLink, made: false };
-  }
-  const boundary = "catalogue" + Date.now();
-  const meta = { name: SHEET_NAME, parents: [folderId], mimeType: "application/vnd.google-apps.spreadsheet" };
-  const body =
-    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n` +
-    `--${boundary}\r\nContent-Type: text/csv\r\n\r\n${csv}\r\n--${boundary}--`;
-  const r = await drive(token, `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink`, {
-    method: "POST",
-    headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
-    body,
-  }).catch((error) => {
-    // A robot account has no Drive space of its own, so Google may refuse to
-    // let it own a new file. Then Mayur makes the empty sheet once, and the
-    // robot only refreshes it from then on.
-    if (/storageQuotaExceeded|403/.test(error.message)) {
-      log(`Catalogue: Google won't let the robot make the sheet. Make an empty Google Sheet called "${SHEET_NAME}" in the library folder; the robot fills it.`);
+// The sheet Mayur keeps in his Drive (21 Dec 2026: one sheet, two tabs). The
+// tab "Missing shots" belongs to the daily shot check; the robot only ever
+// writes the tab "Library catalogue". The sheet is shared with the robot
+// account as an Editor; its id is not a secret (the sheet itself is private).
+export const SHEET_ID = process.env.CATALOGUE_SHEET_ID || "1sg4YmiDvEK74nE64Udbg-aXw_l-qFmsrFyOHLwhgGqk";
+export const TAB = "Library catalogue";
+const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
+
+/** Rows of cells as the Sheets API wants them: plain text and numbers, nothing read as a formula. */
+export function sheetValues(rows) {
+  return rows.map((r) => r.map((v) => (typeof v === "number" ? v : String(v ?? ""))));
+}
+
+/**
+ * Replace the "Library catalogue" tab with the whole library, in pieces of
+ * 4,000 rows. Makes the tab the first time. Never touches any other tab.
+ */
+async function writeTab(token, values) {
+  const meta = await drive(token, `${SHEETS}/${SHEET_ID}?fields=sheets.properties`).catch((error) => {
+    if (/\b(403|404)\b/.test(error.message)) {
+      log("Catalogue: Google won't let the robot open the sheet. Share it with the robot account as an Editor.");
     }
     throw error;
   });
-  return { id: r.id, link: r.webViewLink, made: true };
+  let tab = meta.sheets?.find((t) => t.properties?.title === TAB)?.properties;
+  const rowsNeeded = values.length + 500;
+  const cols = values[0].length;
+  if (!tab) {
+    const r = await drive(token, `${SHEETS}/${SHEET_ID}:batchUpdate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requests: [{ addSheet: { properties: { title: TAB, gridProperties: { rowCount: rowsNeeded, columnCount: cols, frozenRowCount: 1 } } } }] }),
+    });
+    tab = r.replies[0].addSheet.properties;
+  } else if ((tab.gridProperties?.rowCount ?? 0) < rowsNeeded) {
+    await drive(token, `${SHEETS}/${SHEET_ID}:batchUpdate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requests: [{ updateSheetProperties: { properties: { sheetId: tab.sheetId, gridProperties: { rowCount: rowsNeeded } }, fields: "gridProperties.rowCount" } }] }),
+    });
+  }
+  const range = (from, to) => encodeURIComponent(`'${TAB}'!A${from}:${String.fromCharCode(64 + cols)}${to}`);
+  await drive(token, `${SHEETS}/${SHEET_ID}/values/${encodeURIComponent(`'${TAB}'`)}:clear`, { method: "POST" });
+  for (let i = 0; i < values.length; i += 4000) {
+    const part = values.slice(i, i + 4000);
+    await drive(token, `${SHEETS}/${SHEET_ID}/values/${range(i + 1, i + part.length)}?valueInputOption=RAW`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values: part }),
+    });
+  }
+  return tab.sheetId;
 }
 
 async function main() {
@@ -157,9 +169,8 @@ async function main() {
   }
   const token = await googleToken(process.env);
   if (!token) throw new Error("No Google sign-in for the robot.");
-  const folderId = await findLibrary(token, process.env);
-  const saved = await saveSheet(token, folderId, csv);
-  log(saved.made ? `Made the sheet "${SHEET_NAME}".` : `Refreshed the sheet "${SHEET_NAME}" (same link).`);
+  await writeTab(token, sheetValues([HEADER, ...rows.map(cells)]));
+  log(`Refreshed the sheet tab "${TAB}" (same link).`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -20,8 +20,8 @@ const SAFE = [
   /^Another run is already going/,
   /^(Done|Nothing to do|No jobs?)\b/i,
   /^Catalogue: \d+ clips, \d+ KB\./,
-  /^(Made|Refreshed) the sheet\b/,
-  /^Catalogue: Google won't let the robot make the sheet/,
+  /^Refreshed the sheet tab\b/,
+  /^Catalogue: Google won't let the robot open the sheet/,
 ];
 
 /** File names, quoted text and folder paths taken out of a line that is otherwise safe. */
