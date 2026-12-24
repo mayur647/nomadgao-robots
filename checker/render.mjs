@@ -285,9 +285,9 @@ async function cutVideo(job, { base, key, token, saveToken, folderId, dir, check
     const textFile = join(dir, `line${i}.txt`);
     const say = wrap(unbracket(job.lines[i].say), width);
     await writeFile(textFile, say);
-    // The words a few at a time, timed to the voice within this segment.
+    // The words up to 3 at a time, timed to the voice within this segment.
     const segStart = i === 0 ? 0 : job.timings[i][0] / 1000;
-    const pieces = chunkTimes(chunkWords(job.lines[i].say, 5), job.timings[i][0] / 1000 - segStart, job.timings[i][1] / 1000 - segStart, lengths[i]);
+    const pieces = chunkTimes(chunkWords(job.lines[i].say, 3), job.timings[i][0] / 1000 - segStart, job.timings[i][1] / 1000 - segStart, lengths[i]);
     const captions = [];
     for (let k = 0; k < pieces.length; k++) {
       const file = join(dir, `line${i}-${k}.txt`);
