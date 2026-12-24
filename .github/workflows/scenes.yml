@@ -13,6 +13,9 @@ on:
       max:
         description: "Videos this run (1-60)"
         default: "40"
+      chain:
+        description: "yes: each run starts the next until the queue is empty, Drive refuses, or the budget is used up"
+        default: "no"
 permissions:
   contents: read
   id-token: write # lets GitHub vouch for this run to Google (no key file)
@@ -23,6 +26,8 @@ jobs:
   scenes:
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    outputs:
+      more: ${{ steps.scenes.outputs.more }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -46,6 +51,7 @@ jobs:
           access_token_scopes: https://www.googleapis.com/auth/drive.readonly
           create_credentials_file: false
       - name: Find the scenes
+        id: scenes
         working-directory: checker
         run: node scenes.mjs --max=${{ inputs.max || '40' }}
         env:
@@ -58,3 +64,15 @@ jobs:
           LIBRARY_BUDGET_SINCE: "2026-12-13T20:49:00Z"
           LIBRARY_INR_PER_USD: "96"
           PUBLIC_LOGS: "1"
+  # chain=yes only (24 Dec 2026): work through the waiting videos without a gap.
+  next:
+    needs: scenes
+    if: github.event.inputs.chain == 'yes' && needs.scenes.outputs.more == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run scenes.yml --repo "$GITHUB_REPOSITORY" --ref main -f max="$MAX" -f chain=yes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX: ${{ inputs.max }}

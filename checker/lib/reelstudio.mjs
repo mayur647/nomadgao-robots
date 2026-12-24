@@ -64,6 +64,8 @@ export function studio({ url = process.env.REEL_STUDIO_URL || "https://reel-stud
     // Scene tagging (21 Dec 2026): videos waiting for a scene look, and saving one video's scenes.
     scenesTodo: (limit = 30) => call(`/api/checker/scenes?limit=${limit}`),
     saveScenes: (clipId, scenes) => call("/api/checker/scenes", { method: "POST", body: JSON.stringify({ clipId, scenes }) }, 2),
+    // Sonnet's second look at a well-scored photo (24 Dec 2026); the old words are kept.
+    saveSecondLook: (look) => call("/api/checker/library/second-look", { method: "POST", body: JSON.stringify(look) }, 2),
     rateClip: (clipId, quality) => call("/api/checker/clips/rate", { method: "POST", body: JSON.stringify({ clipId, quality }) }, 2),
     // chosen: lines where a backup clip was used after looking at real frames (18 Dec 2026).
     renderReport: (id, state, note, outputs = {}, chosen = []) =>

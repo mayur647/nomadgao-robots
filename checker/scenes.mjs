@@ -18,8 +18,9 @@ import { googleToken } from "./lib/drive.mjs";
 import { log, logError } from "./lib/log.mjs";
 import { studio } from "./lib/reelstudio.mjs";
 import { remoteStills, probeSeconds } from "./lib/frames.mjs";
+import { driveRefusal } from "./lib/library.mjs";
 import { budgetLeft } from "./library.mjs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -125,19 +126,31 @@ async function main() {
   const dir = await mkdtemp(join(tmpdir(), "scenes-"));
   let saved = 0;
   let scenes = 0;
+  let stopped = false;
   try {
-    for (const v of videos) {
+    // Drive refusing (its daily limit, a busy moment) is not "no scenes": the
+    // video keeps its place in the queue and the run stops (24 Dec 2026;
+    // before, it was marked looked at and never seen again).
+    const look = async (v) => {
+      const refused = async () => {
+        const why = await driveRefusal(token, { id: v.driveId });
+        if (!why || /^(404|416)\b/.test(why)) return false; // the file itself is the trouble
+        stopped = true;
+        return true;
+      };
       const seconds = await probeSeconds(token, v.driveId);
       // A video Drive won't open is marked looked at with no scenes, so it doesn't block the queue.
       if (!(seconds > 0)) {
+        if (await refused()) return;
         await api.saveScenes(v.clipId, []).catch(() => {});
-        continue;
+        return;
       }
       const times = frameTimes(seconds);
       const stills = await remoteStills(token, { driveId: v.driveId, isVideo: true }, dir, v.clipId, times);
       if (stills.length < Math.min(2, times.length)) {
+        if (await refused()) return;
         await api.saveScenes(v.clipId, []).catch(() => {});
-        continue;
+        return;
       }
       const prompt = `The video is ${Math.round(seconds)} seconds long. What it was tagged as before: ${v.description}\nThe frames, in order, are at these seconds: ${stills.map((s) => s.at).join(", ")}.`;
       const reply = await askClaude(claude, { system: SCENE_SYSTEM, prompt, schema: SCENE_SCHEMA, stills: stills.map((s) => s.jpg) }).catch((e) => {
@@ -145,15 +158,23 @@ async function main() {
         return null;
       });
       const found = reply ? readScenes(reply.text, seconds, stills.map((x) => x.at)) : null;
-      if (!found) continue;
+      if (!found) return;
       await api.saveScenes(v.clipId, found);
       saved += 1;
       scenes += found.length;
-    }
+    };
+    // Four side by side; each waits mostly on Drive.
+    let next = 0;
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      while (next < videos.length && !stopped) await look(videos[next++]);
+    }));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
   log(`Scenes: looked at ${saved} of ${videos.length} videos, found ${scenes} scenes.`);
+  if (stopped) log("Scenes: Drive refused, so this run stopped early. The rest stay in the queue.");
+  // A chained run asks for the next one only when this one got somewhere.
+  else if (saved > 0 && process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, "more=true\n");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
