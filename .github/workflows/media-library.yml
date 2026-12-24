@@ -30,7 +30,7 @@ on:
         required: false
         default: ""
       mode:
-        description: "videos (download stills), photos (Drive's previews, no downloads) compare (Haiku on photos already tagged; saves nothing) or scores (fills in missing 1-5 scores for photos)"
+        description: "videos (download stills), photos (Drive's previews, no downloads) compare (Haiku on photos already tagged; saves nothing) scores (fills in missing 1-5 scores for photos) or second (Sonnet's second look at photos scored 4 or 5)"
         required: false
         default: "videos"
 
@@ -54,7 +54,7 @@ env:
 
 jobs:
   library:
-    if: github.event.inputs.mode != 'scores'
+    if: github.event.inputs.mode != 'scores' && github.event.inputs.mode != 'second'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
@@ -154,7 +154,7 @@ jobs:
   next:
     needs: library
     # A Haiku/Sonnet comparison never starts another run.
-    if: always() && github.event.inputs.mode != 'compare' && github.event.inputs.mode != 'scores'
+    if: always() && github.event.inputs.mode != 'compare' && github.event.inputs.mode != 'scores' && github.event.inputs.mode != 'second'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -181,9 +181,9 @@ jobs:
           MODE: ${{ inputs.mode }}
 
   # Missing 1-5 scores for photos (Mayur, 24 Dec 2026). By hand only: mode
-  # "scores", max = how many photos. Hard stop at SCORES_BUDGET_USD. See checker/score.mjs.
+  # "scores" or "second", max = how many photos. Hard stop at SCORES_BUDGET_USD. See checker/score.mjs.
   scores:
-    if: github.event.inputs.mode == 'scores'
+    if: github.event.inputs.mode == 'scores' || github.event.inputs.mode == 'second'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -209,7 +209,7 @@ jobs:
           create_credentials_file: false
       - name: Score the photos
         working-directory: checker
-        run: node score.mjs --max="${MAX:-100}"
+        run: node score.mjs ${{ inputs.mode == 'second' && '--second' || '' }} --max="${MAX:-100}"
         env:
           MAX: ${{ inputs.max }}
           SCORES_BUDGET_USD: "45"
