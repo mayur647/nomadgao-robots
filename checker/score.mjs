@@ -92,7 +92,7 @@ async function main() {
 
   const rows = [];
   for (let after = null; ; ) {
-    const r = await api.libraryCatalogue(after, 5000);
+    const r = await api.libraryCatalogue(after, 2000);
     rows.push(...r.rows);
     if (!r.next) break;
     after = r.next;
