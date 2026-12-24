@@ -65,6 +65,42 @@ export function hindiAss({ text, size, at, frame, box = 0.5, bold = false, start
   ].join("\n");
 }
 
+/**
+ * The spoken look (Mayur, 24 Dec 2026, after the Edge City reel: "The text should be bigger. There
+ * should be a highlight on each word as it is spoken… green highlight, white text, black background…
+ * bigger font, please."). Up to 3 words in bold white on black boxes; the word being said sits on a
+ * green box. The words share out the piece's spoken time by their letters, and the last word stays
+ * green to the end of the piece.
+ */
+export const SPOKEN_GREEN = "&H3CC84E&"; // #4EC83C, as ASS (BGR)
+export function spokenAss({ text, size, at, frame, start = 0, end = 36000, until = /** @type {number | null} */ (null) }) {
+  const ws = String(text).replace(/[{}\\]/g, "").split(" ").filter(Boolean).map((w) => w.toLocaleUpperCase("en-IN"));
+  const fs = Math.round(size * 1.762);
+  const speakEnd = Math.min(end, until ?? end);
+  const lens = ws.map((w) => Math.max(1, [...w.replace(/[.,:;!?…।"'()]/g, "")].length));
+  const all = lens.reduce((a, b) => a + b, 0) || 1;
+  const pos = `{\\pos(${Math.round(frame.w / 2)},${Math.round(frame.h * at)})}`;
+  const events = [];
+  let t = start;
+  ws.forEach((_, j) => {
+    const a = t;
+    t += ((speakEnd - start) * lens[j]) / all;
+    const b = j === ws.length - 1 ? end : t;
+    const body = ws.map((w, k) => (k === j ? `{\\3c${SPOKEN_GREEN}}${w}{\\3c&H000000&}` : w)).join(" ");
+    events.push(`Dialogue: 0,${assTime(a)},${assTime(Math.max(a + 0.05, b))},S,,0,0,0,,${pos}${body}`);
+  });
+  return [
+    "[Script Info]", "ScriptType: v4.00+", `PlayResX: ${frame.w}`, `PlayResY: ${frame.h}`, "WrapStyle: 0", "",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    // BorderStyle 3: each word on its own opaque box, the box in the outline colour (black, or green for the word being said).
+    `Style: S,Poppins,${fs},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,${Math.round(size * 0.28)},0,5,60,60,0,1`,
+    "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ...events,
+    "",
+  ].join("\n");
+}
+
 /** Words that never carry the green: the small ones. */
 const PLAIN = new Set("a an the and or but to of in on at for with by from is was were be been am are my his her your our their i you he she we they it its me him us that this there as so not no just about into than then over can will would could have had has do did does very also really even get got go went come came".split(" "));
 const GREEN = "{\\c&H4C8A1F&}"; // NomadGao green #1F8A4C, as ASS (BGR)
@@ -98,7 +134,11 @@ export function withKeyWord(text) {
  * goes through the subtitle renderer instead; then `file` is the subtitle
  * file to write first, as [path, contents].
  */
-export function words({ fontFile, textFile, text = /** @type {string | null} */ (null), size, at, frame, box = 0.5, start = /** @type {number | null} */ (null), end = /** @type {number | null} */ (null), cream = false }) {
+export function words({ fontFile, textFile, text = /** @type {string | null} */ (null), size, at, frame, box = 0.5, start = /** @type {number | null} */ (null), end = /** @type {number | null} */ (null), cream = false, spoken = false, until = /** @type {number | null} */ (null) }) {
+  if (text && spoken) {
+    const path = `${textFile}.ass`;
+    return { filter: `ass=${path}:fontsdir=${FONTS_DIR}`, file: [path, spokenAss({ text, size, at, frame, start: start ?? 0, end: end ?? 36000, until })] };
+  }
   // Hindi always goes through the subtitle renderer; so do captions in the manifesto look (one word in green).
   if (text && (isHindi(text) || cream)) {
     const path = `${textFile}.ass`;
@@ -220,7 +260,7 @@ export function chunkTimes(chunks, speakFrom, speakTo, segmentEnd) {
     const a = at;
     at += (span * lens[i]) / all;
     const b = i === chunks.length - 1 ? segmentEnd : at;
-    return { text: c, a: +a.toFixed(2), b: +Math.max(a + 0.3, b).toFixed(2) };
+    return { text: c, a: +a.toFixed(2), b: +Math.max(a + 0.3, b).toFixed(2), until: +at.toFixed(2) };
   });
 }
 
@@ -230,15 +270,15 @@ export function chunkTimes(chunks, speakFrom, speakTo, segmentEnd) {
  * words in a solid box in the safe middle of the frame (y 250 to 1480 on a
  * reel, so Instagram's buttons never cover them).
  */
-export function segmentArgs({ input, isVideo, seconds, startAt, format, textFile, text: say = /** @type {string | null} */ (null), out, slow = 1, fontFile = FONT, captions = /** @type {{file: string, text: string, a: number, b: number}[] | null} */ (null) }) {
+export function segmentArgs({ input, isVideo, seconds, startAt, format, textFile, text: say = /** @type {string | null} */ (null), out, slow = 1, fontFile = FONT, captions = /** @type {{file: string, text: string, a: number, b: number, until?: number}[] | null} */ (null) }) {
   const { w, h } = size(format);
   const reel = format !== "youtube";
   const fontSize = reel ? 58 : 54;
   const fill = `${slow > 1 ? `setpts=${slow.toFixed(3)}*PTS,` : ""}scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30`;
-  // A few words at a time in a white box, one key word in green (the manifesto look); a whole line in one box only when no pieces are given.
-  // Size: Mayur's pick on the Lucky Ali reel (13 Dec 2026), about 40 px type on a 1080-wide reel.
+  // Up to 3 words at a time, big white on black, the word being said in green (the spoken look, 24 Dec 2026;
+  // it replaced the 40 px white-box manifesto look). About 57 px type (100 in the subtitle renderer) on a 1080-wide reel.
   const caps = captions?.length
-    ? captions.map((c) => words({ fontFile, textFile: c.file, text: c.text, size: reel ? 40 : 36, at: reel ? 0.64 : 0.82, frame: { w, h }, start: c.a, end: c.b, cream: true }))
+    ? captions.map((c) => words({ fontFile, textFile: c.file, text: c.text, size: reel ? 57 : 46, at: reel ? 0.64 : 0.82, frame: { w, h }, start: c.a, end: c.b, until: c.until ?? null, spoken: true }))
     : [];
   const part = !caps.length && textFile ? words({ fontFile, textFile, text: say, size: fontSize, at: reel ? 0.66 : 0.82, frame: { w, h }, box: 0.55 }) : null;
   const all = part ? [part] : caps;
