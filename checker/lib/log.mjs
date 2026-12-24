@@ -21,6 +21,8 @@ const SAFE = [
   /^(Done|Nothing to do|No jobs?)\b/i,
   /^Catalogue: \d+ clips, \d+ KB\./,
   /^Refreshed the sheet tab\b/,
+  // Scores (score.mjs): counts and dollars only.
+  /^Scores: (\d+ photos need one|sent \d+ of \d+|saved \d+|tokens in \d+|the budget is used up|an earlier batch is still out|Drive gave no previews)/,
   /^Scenes: looked at \d+ of \d+ videos, found \d+ scenes\./,
   /^The spend budget is used up\. Scenes/,
   /^Catalogue: Google won't let the robot open the sheet/,
